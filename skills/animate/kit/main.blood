@@ -1,0 +1,117 @@
+/// TITLE. (One sentence: who does what, and how it ends.)
+namespace bloodshot.FILM
+
+/// Canvas in points: output pixels / 2.
+pub const W: f32 = @W@
+pub const H: f32 = @H@
+priv const SECONDS: f64 = @SECONDS@
+
+// The film's clock. Picture and sound both read these, so they cannot drift apart.
+priv const T_JUMP: f32 = 0.7
+priv const T_LAND: f32 = 1.3
+
+/// Camera for one parallax depth.
+priv fn plane(t: f32, depth: f32) -> Plane { Plane { k: 1.0 + 0.08 * depth * ease(t, 0.0, SECONDS.to_f32() * 1.1) } }
+
+priv fn background(mut stage: bloodshot.Stage, t: f32) {
+    let far = plane(t, 0.1)
+    band(mut stage, far, -H * 0.1, H * 0.78, rgb(96u8, 176u8, 214u8), rgb(255u8, 232u8, 194u8))
+    cloud(mut stage, far, W * 0.30 - 6.0 * t, H * 0.20, 0.9, rgb(255u8, 253u8, 246u8), rgb(247u8, 222u8, 200u8))
+    hill(mut stage, plane(t, 0.3), 0.0, Hill { y: H * 0.68, amp: 26.0, top: rgb(134u8, 178u8, 112u8), bot: rgb(176u8, 200u8, 116u8) })
+    band(mut stage, plane(t, 1.0), H * 0.74, H * 1.1, rgb(120u8, 170u8, 84u8), rgb(64u8, 118u8, 66u8))
+}
+
+/// Placeholder subject: crouches, jumps, lands with a squash and settles.
+priv fn subject(mut stage: bloodshot.Stage, t: f32) {
+    let p = plane(t, 1.0)
+    let crouch = ease(t, T_JUMP - 0.22, T_JUMP) * (1.0 - ease(t, T_JUMP, T_JUMP + 0.07))
+    let u = ui.clamp01((t - T_JUMP) / (T_LAND - T_JUMP))
+    let after = t - T_LAND
+    let ring_down = if after > 0.0 { 1.5 * std.f32.exp(-after * 9.0) * sin(after * 26.0) } else { 0.0f32 }
+    let squash = 1.0 - 0.22 * crouch - 0.28 * ring_down + 0.16 * sin(PI * u)
+    let r: f32 = 46.0
+    let ground = H * 0.80
+    let y = ground - r * squash - 190.0 * 4.0 * u * (1.0 - u)
+    let c = p.at(W * 0.5, y)
+    glow(mut stage, p.at(W * 0.5, ground + 4.0), 62.0 - 20.0 * sin(PI * u), 10.0, rgb(24u8, 44u8, 40u8), 0.55)
+    oval(mut stage, c, r / squash * p.k, r * squash * p.k, 0.0, rgb(250u8, 128u8, 84u8), rgb(206u8, 66u8, 62u8), 36)
+    let look = -0.22 * sin(PI * u)
+    for i in 0..2 {
+        let ex = c.x + (i.to_f32() - 0.35) * 24.0
+        oval(mut stage, pt(ex, c.y - 8.0 + look * 20.0), 4.2, 7.0, 0.0, rgb(44u8, 28u8, 44u8), rgb(44u8, 28u8, 44u8), 14)
+    }
+}
+
+priv fn soundtrack() -> audio.Buffer {
+    let tr = audio.sfx.Track.new(ns(SECONDS), 48000u32)
+    gusts(mut tr, 0.0, SECONDS, 380.0, 700.0, 0.05)
+    swish(mut tr, T_JUMP.to_f64(), 260.0, 500.0, 1500.0, 0.0, 0.0, 0.16)
+    step(mut tr, T_LAND.to_f64(), 0.8, 1, 0.0, 0.42)
+    chirp(mut tr, T_LAND.to_f64() + 0.45, 3100.0, 3900.0, 70.0, 0.4, 0.06)
+    tr.master_clean(-18.0, -1.6)
+}
+
+// ------------------------------------------------------------------------------------ film
+
+@derive(Copy)
+pub struct Film { pub unused: f32 }
+
+impl bloodshot.Painter for Film {
+    fn draw(f: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = bloodshot.secs(sample.t_ns)
+        let bg = v.style(ui.Style { bg: .Some(rgb(96u8, 176u8, 214u8)) })
+        v.stack("root", ui.Box { style: bg, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            background(mut stage, t)
+            subject(mut stage, t)
+        }
+    }
+}
+
+priv fn build_scene(path: Option<str>) -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Start")
+    seq.seek(ns(SECONDS))
+    let clips: Vec<bloodshot.AudioClip> = match path {
+        .Some(wav) => {
+            bloodshot.write_wav_i16(wav, soundtrack())?
+            [bloodshot.AudioClip { fade_in_ns: bloodshot.ms(25), fade_out_ns: bloodshot.ms(300), ..bloodshot.AudioClip.single(wav) }]
+        }
+        .None => []
+    }
+    bloodshot.Scene<Film> {
+        title: "TITLE", duration_ns: ns(SECONDS), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec {
+            width_px: bloodshot.EvenPx(@PW@u32), height_px: bloodshot.EvenPx(@PH@u32)
+            shutter_samples: bloodshot.SubSamples(8u8), ..bloodshot.CanvasSpec.hd1080p60()
+        }
+        rig: Film { unused: 0.0 }
+        auto_glide: false, audio: clips
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        let .Some(opts) = params.finish()? else { return 0u8 }
+        if !opts.uses_audio() {
+            return bloodshot.run_scene_cli(build_scene(.None)?, opts)
+        }
+        let tmp_dir = std.sys.temp_dir()
+        let (pid, nonce) = std.sys.Fs.temp_seed("FILM")
+        let wav = std.path.join_in(std.path.host_flavor(), tmp_dir, "bloodshot-FILM-${pid}-${nonce}.wav")
+        defer { std.sys.Fs.remove(wav) ?? () }
+        bloodshot.run_scene_cli(build_scene(.Some(wav.clone()))?, opts)
+    } catch {
+        e => { std.sys.Stdio.eprintln("TITLE: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}

@@ -1,0 +1,9 @@
+# Workspace: made on each computer, never shared
+/engine/
+/work/
+/films/
+/videos/
+/review/
+# Local link so Claude Code loads the skill while you work in this folder
+/.claude/
+/.agents/

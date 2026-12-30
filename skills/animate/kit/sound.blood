@@ -1,0 +1,69 @@
+/// Animate kit: sound cues built on Bloodshot's `audio.sfx.Track`. Times in seconds, pan -1 left to 1 right.
+/// Every repeat varies in pitch, level and spacing, so nothing sounds copied and pasted.
+namespace bloodshot.FILM
+
+/// Seconds to nanoseconds.
+priv fn ns(s: f64) -> u64 { (s * 1_000_000_000.0).to_u64() }
+priv fn wob(k: f64, rate: f64) -> f64 { std.f64.sin(k * rate) }
+
+/// Metal bell: stretched partials over a 2 kHz strike at `pitch` 1.
+priv fn bell(mut tr: audio.sfx.Track, at: f64, pitch: f64, pan: f32, gain: f64) {
+    tr.chime(ns(at), 2093.0 * pitch, 900.0, 0.30, pan, gain)
+    tr.chime(ns(at), 2793.0 * pitch, 620.0, 0.15, pan, gain * 0.55)
+    tr.chime(ns(at), 5274.0 * pitch, 240.0, 0.0, pan, gain * 0.25)
+}
+
+/// Overlapping air: wind, sea, passing traffic. `lo`/`hi` in Hz.
+priv fn gusts(mut tr: audio.sfx.Track, from: f64, to: f64, lo: f64, hi: f64, gain: f64) {
+    let at = from
+    let k: f64 = 0.0
+    loop {
+        if at >= to { break }
+        let len = 1.9 + 0.6 * wob(k, 2.3)
+        let left = to - at
+        let dur = if len > left { left } else { len }
+        let a = lo + (hi - lo) * (0.5 + 0.5 * wob(k, 1.7))
+        let b = lo + (hi - lo) * (0.5 + 0.5 * wob(k + 1.0, 1.7))
+        let pan = (0.5 * wob(k, 1.1)).to_f32()
+        tr.sweep(ns(at), dur * 1000.0, a, b, 0.8, pan, -pan, gain * (1.0 + 0.25 * wob(k, 3.1)))
+        at += 1.35
+        k += 1.0
+    }
+}
+
+/// Soft repeated beats that thin out: wings, cloth, paper.
+priv fn flutter(mut tr: audio.sfx.Track, at: f64, count: u64, rate: f64, hz: f64, pan: f32, gain: f64) {
+    for i in 0..count {
+        let k = i.to_f64()
+        tr.brush(ns(at + k / rate + 0.012 * wob(k, 2.4)), 52.0 + 5.0 * wob(k, 1.7), hz * (1.0 + 0.055 * k), pan, gain * std.f64.exp(-k * 0.10))
+    }
+}
+
+/// Fine clicks at `rate` a second: freewheel, clock, film projector, winding toy.
+priv fn ratchet(mut tr: audio.sfx.Track, from: f64, to: f64, rate: f64, gain: f64) {
+    let at = from
+    let k: f64 = 0.0
+    loop {
+        if at >= to { break }
+        tr.ticker_tick(ns(at), 1.0 + 0.05 * wob(k, 2.1), gain * (1.0 + 0.28 * wob(k, 0.9)))
+        at += (1.0 + 0.03 * wob(k, 1.3)) / rate
+        k += 1.0
+    }
+}
+
+/// One bird call gliding between two pitches in Hz.
+priv fn chirp(mut tr: audio.sfx.Track, at: f64, from: f64, to: f64, ms: f64, pan: f32, gain: f64) {
+    tr.glide_tone(ns(at), ms, from, to, pan, pan, gain)
+}
+
+/// Footstep, landing or soft knock. `weight` 0 light to 1 heavy; `n` changes each one slightly.
+priv fn step(mut tr: audio.sfx.Track, at: f64, weight: f64, n: u64, pan: f32, gain: f64) {
+    let k = n.to_f64()
+    tr.tap(ns(at), (210.0 - 110.0 * weight) * (1.0 + 0.07 * wob(k, 2.7)), 0.55, 60.0 + 60.0 * weight, 0.25, pan, gain)
+    tr.brush(ns(at + 0.004), 55.0 + 8.0 * wob(k, 1.9), 1300.0 + 260.0 * wob(k, 3.3), pan, gain * 0.35)
+}
+
+/// Fast pass-by or jump. Rises when `to` is higher than `from`.
+priv fn swish(mut tr: audio.sfx.Track, at: f64, ms: f64, from: f64, to: f64, pan0: f32, pan1: f32, gain: f64) {
+    tr.sweep(ns(at), ms, from, to, 1.6, pan0, pan1, gain)
+}

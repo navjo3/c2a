@@ -1,0 +1,10 @@
+{
+  "name": "animate",
+  "version": "0.2.0",
+  "description": "Turns one prompt into a finished 2D animated video with sound, drawn entirely in code with Bloodshot.",
+  "author": { "name": "navjo3", "url": "https://github.com/navjo3" },
+  "homepage": "https://github.com/navjo3/c2a",
+  "repository": "https://github.com/navjo3/c2a",
+  "license": "MIT",
+  "keywords": ["animation", "video", "motion-graphics", "bloodshot"]
+}

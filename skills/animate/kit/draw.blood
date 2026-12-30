@@ -1,0 +1,275 @@
+/// Animate kit: 2D drawing helpers. Copied into every film by `studio new`; edit the film's copy freely.
+/// Units are canvas points (output pixels / 2), y down. Shapes paint in call order, back to front.
+/// Each frame holds 4,096 triangles. Rough cost: blob = its points, limb 18, ring 2 x n, glow 72 (30 when small).
+namespace bloodshot.FILM
+
+pub const PI: f32 = 3.14159265
+pub const TAU: f32 = 6.2831853
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+priv fn rgb(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.srgb(r, g, b, 1.0) }
+priv fn sin(x: f32) -> f32 { std.f32.sin(x) }
+priv fn cos(x: f32) -> f32 { std.f32.cos(x) }
+priv fn mixf(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+priv fn mixp(a: ui.canvas.Pt, b: ui.canvas.Pt, u: f32) -> ui.canvas.Pt { pt(mixf(a.x, b.x, u), mixf(a.y, b.y, u)) }
+/// Eased 0..1 between two times in seconds.
+priv fn ease(t: f32, a: f32, b: f32) -> f32 { bloodshot.smoother((t - a) / (b - a)) }
+/// Quick move with a small overshoot, 0..1 between two times.
+priv fn snap(t: f32, a: f32, b: f32) -> f32 {
+    let u = ui.clamp01((t - a) / (b - a)) - 1.0
+    1.0 + 2.5 * u * u * u + 1.5 * u * u
+}
+/// Repeatable random number in 0..1.
+priv fn rnd(i: f32, seed: f32) -> f32 {
+    let s = std.f32.sin(i * 12.9898 + seed * 78.233) * 4375.8547
+    s - std.f32.floor(s)
+}
+
+/// One parallax plane of the camera. `k` zooms about the focus, `dx`/`dy` pan. Depth 0 never moves; 1 is the subject.
+@derive(Copy)
+pub struct Plane { pub k: f32 = 1.0, pub dx: f32 = 0.0, pub dy: f32 = 0.0 }
+
+/// Where a point of this plane lands on the canvas. The focus is the middle, two thirds down.
+pub fn Plane.at(p: Plane, x: f32, y: f32) -> ui.canvas.Pt {
+    pt(W * 0.5 + (x - W * 0.5) * p.k + p.dx, H * 0.667 + (y - H * 0.667) * p.k + p.dy)
+}
+
+priv fn tri3(mut stage: bloodshot.Stage, a: ui.canvas.Pt, b: ui.canvas.Pt, c: ui.canvas.Pt, ia: ui.Color, ib: ui.Color, ic: ui.Color, flags: u32) {
+    stage.tri(ui.engine.tri_inst(a.x, a.y, b.x, b.y, c.x, c.y, ia, ib, ic, 1.0, ui.engine.NO_CLIP, flags))
+}
+
+/// Fills a star-shaped outline with a vertical gradient, light at the top.
+priv fn blob(mut stage: bloodshot.Stage, pts: [ui.canvas.Pt], top: ui.Color, bot: ui.Color) {
+    let n = pts.len
+    if n < 3 { return }
+    let cx: f32 = 0.0
+    let cy: f32 = 0.0
+    let lo: f32 = 100000.0
+    let hi: f32 = -100000.0
+    for i in 0..n {
+        cx += pts[i].x
+        cy += pts[i].y
+        if pts[i].y < lo { lo = pts[i].y }
+        if pts[i].y > hi { hi = pts[i].y }
+    }
+    let c = pt(cx / n.to_f32(), cy / n.to_f32())
+    let span = if hi - lo < 0.01 { 0.01f32 } else { hi - lo }
+    let ic = bloodshot.mix_color(top, bot, (c.y - lo) / span)
+    let fl: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA
+    for i in 0..n {
+        let a = pts[i]
+        let b = pts[(i + 1) % n]
+        let ia = bloodshot.mix_color(top, bot, (a.y - lo) / span)
+        let ib = bloodshot.mix_color(top, bot, (b.y - lo) / span)
+        tri3(mut stage, c, a, b, ic, ia, ib, fl)
+    }
+}
+
+/// Rounds a closed outline with a Catmull-Rom curve, `n` steps per side.
+priv fn smooth(pts: [ui.canvas.Pt], n: u64) -> Vec<ui.canvas.Pt> {
+    let out: Vec<ui.canvas.Pt> = []
+    let m = pts.len
+    for i in 0..m {
+        let p0 = pts[(i + m - 1) % m]
+        let p1 = pts[i]
+        let p2 = pts[(i + 1) % m]
+        let p3 = pts[(i + 2) % m]
+        for j in 0..n {
+            let u = j.to_f32() / n.to_f32()
+            let u2 = u * u
+            let u3 = u2 * u
+            out.push(pt(
+                0.5 * (2.0 * p1.x + (p2.x - p0.x) * u + (2.0 * p0.x - 5.0 * p1.x + 4.0 * p2.x - p3.x) * u2 + (3.0 * p1.x - p0.x - 3.0 * p2.x + p3.x) * u3),
+                0.5 * (2.0 * p1.y + (p2.y - p0.y) * u + (2.0 * p0.y - 5.0 * p1.y + 4.0 * p2.y - p3.y) * u2 + (3.0 * p1.y - p0.y - 3.0 * p2.y + p3.y) * u3),
+            ))
+        }
+    }
+    out
+}
+
+priv fn oval(mut stage: bloodshot.Stage, c: ui.canvas.Pt, rx: f32, ry: f32, turn: f32, top: ui.Color, bot: ui.Color, n: u64) {
+    let out: Vec<ui.canvas.Pt> = []
+    for i in 0..n {
+        let a = TAU * i.to_f32() / n.to_f32()
+        let x = cos(a) * rx
+        let y = sin(a) * ry
+        out.push(pt(c.x + x * cos(turn) - y * sin(turn), c.y + x * sin(turn) + y * cos(turn)))
+    }
+    blob(mut stage, out, top, bot)
+}
+
+/// Soft radial light or shadow: `ink` in the middle, clear at the edge.
+priv fn glow(mut stage: bloodshot.Stage, c: ui.canvas.Pt, rx: f32, ry: f32, ink: ui.Color, strength: f32) {
+    let mid = bloodshot.with_alpha(ink, strength)
+    let half = bloodshot.with_alpha(ink, strength * 0.34)
+    let edge = bloodshot.with_alpha(ink, 0.0)
+    let all: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+    let n: u64 = if rx < 30.0 { 10 } else { 24 }
+    for i in 0..n {
+        let a = TAU * i.to_f32() / n.to_f32()
+        let b = TAU * (i + 1).to_f32() / n.to_f32()
+        let a0 = pt(c.x + cos(a) * rx * 0.45, c.y + sin(a) * ry * 0.45)
+        let b0 = pt(c.x + cos(b) * rx * 0.45, c.y + sin(b) * ry * 0.45)
+        let a1 = pt(c.x + cos(a) * rx, c.y + sin(a) * ry)
+        let b1 = pt(c.x + cos(b) * rx, c.y + sin(b) * ry)
+        tri3(mut stage, c, a0, b0, mid, half, half, all)
+        tri3(mut stage, a0, a1, b1, half, edge, edge, all)
+        tri3(mut stage, a0, b1, b0, half, edge, half, all)
+    }
+}
+
+/// A limb: a tapered bar with round ends.
+priv fn limb(mut stage: bloodshot.Stage, a: ui.canvas.Pt, b: ui.canvas.Pt, ra: f32, rb: f32, top: ui.Color, bot: ui.Color) {
+    let ang = std.f32.atan2(b.y - a.y, b.x - a.x)
+    let out: Vec<ui.canvas.Pt> = []
+    for i in 0..9 {
+        let q = ang + PI * 0.5 + PI * i.to_f32() / 8.0
+        out.push(pt(a.x + cos(q) * ra, a.y + sin(q) * ra))
+    }
+    for i in 0..9 {
+        let q = ang - PI * 0.5 + PI * i.to_f32() / 8.0
+        out.push(pt(b.x + cos(q) * rb, b.y + sin(q) * rb))
+    }
+    blob(mut stage, out, top, bot)
+}
+
+priv fn bar(mut stage: bloodshot.Stage, a: ui.canvas.Pt, b: ui.canvas.Pt, w: f32, ink: ui.Color) {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len = std.f32.sqrt(dx * dx + dy * dy) + 0.0001
+    let nx = -dy / len * w * 0.5
+    let ny = dx / len * w * 0.5
+    stage.fill_polygon([pt(a.x + nx, a.y + ny), pt(b.x + nx, b.y + ny), pt(b.x - nx, b.y - ny), pt(a.x - nx, a.y - ny)], ink, 1.0)
+}
+
+/// Part of a ring between two angles, clockwise from +x on screen.
+priv fn ring(mut stage: bloodshot.Stage, c: ui.canvas.Pt, r0: f32, r1: f32, from: f32, to: f32, n: u64, ink: ui.Color) {
+    let cut: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA
+    let cut2: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC
+    for i in 0..n {
+        let a = mixf(from, to, i.to_f32() / n.to_f32())
+        let b = mixf(from, to, (i + 1).to_f32() / n.to_f32())
+        let a0 = pt(c.x + cos(a) * r0, c.y + sin(a) * r0)
+        let a1 = pt(c.x + cos(a) * r1, c.y + sin(a) * r1)
+        let b0 = pt(c.x + cos(b) * r0, c.y + sin(b) * r0)
+        let b1 = pt(c.x + cos(b) * r1, c.y + sin(b) * r1)
+        tri3(mut stage, a0, a1, b1, ink, ink, ink, cut)
+        tri3(mut stage, a0, b1, b0, ink, ink, ink, cut2)
+    }
+}
+
+/// Middle joint of a two-part limb. `side` picks which way it bends.
+priv fn joint(a: ui.canvas.Pt, b: ui.canvas.Pt, la: f32, lb: f32, side: f32) -> ui.canvas.Pt {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let raw = std.f32.sqrt(dx * dx + dy * dy) + 0.0001
+    let d = if raw > (la + lb) * 0.999 { (la + lb) * 0.999 } else { raw }
+    let m = (la * la - lb * lb + d * d) / (2.0 * d)
+    let h2 = la * la - m * m
+    let h = if h2 > 0.0 { std.f32.sqrt(h2) } else { 0.0f32 }
+    pt(a.x + dx / raw * m - dy / raw * h * side, a.y + dy / raw * m + dx / raw * h * side)
+}
+
+/// Cloth, hair, smoke or a tail: a ribbon trailing left of `root` as a travelling wave.
+@derive(Copy)
+pub struct Ribbon {
+    pub len: f32 = 80.0
+    pub w0: f32 = 9.0
+    pub w1: f32 = 6.0
+    pub droop: f32 = 16.0
+    pub wave: f32 = 12.0
+    pub speed: f32 = 11.0
+    pub phase: f32 = 0.0
+    /// 1 trails left, -1 trails right.
+    pub side: f32 = 1.0
+}
+
+priv fn ribbon(mut stage: bloodshot.Stage, root: ui.canvas.Pt, t: f32, r: Ribbon, top: ui.Color, bot: ui.Color) {
+    let gust = 1.0 + 0.35 * sin(t * 1.9 + r.phase)
+    let last = pt(root.x, root.y - r.w0)
+    let last2 = pt(root.x, root.y + r.w0)
+    let was = top
+    let cut: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA
+    let cut2: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC
+    let n: u64 = 14
+    for i in 1..n + 1 {
+        let u = i.to_f32() / n.to_f32()
+        let a = t * r.speed - u * 5.4 + r.phase
+        let y = root.y + r.droop * u * u - (sin(a) * r.wave * u * gust + sin(t * r.speed * 1.55 - u * 8.0) * r.wave * 0.25 * u)
+        let x = root.x - r.len * u * r.side
+        let w = mixf(r.w0, r.w1, u)
+        let up = pt(x, y - w)
+        let dn = pt(x, y + w)
+        let ink = bloodshot.mix_color(top, bot, 0.5 + 0.5 * sin(a + 1.2))
+        let e2: u32 = if i == n { ui.engine.TRI_SHARP_AB } else { cut2 }
+        tri3(mut stage, last2, last, up, was, was, ink, cut)
+        tri3(mut stage, last2, up, dn, was, ink, ink, e2)
+        last = up
+        last2 = dn
+        was = ink
+    }
+}
+
+/// Height of a rolling ridge at world position `x`.
+priv fn ridge(x: f32, seed: f32, amp: f32, freq: f32) -> f32 {
+    amp * (0.55 * sin(x * freq + seed) + 0.30 * sin(x * freq * 2.13 + seed * 2.7) + 0.15 * sin(x * freq * 4.7 + seed * 5.1))
+}
+
+/// A hill, dune, wave or skyline band: `top` colour on the ridge fading to `bot` at `y + drop`.
+@derive(Copy)
+pub struct Hill { pub y: f32, pub amp: f32 = 20.0, pub freq: f32 = 0.01, pub seed: f32 = 1.0, pub drop: f32 = 90.0, pub top: ui.Color, pub bot: ui.Color }
+
+priv fn hill(mut stage: bloodshot.Stage, p: Plane, scroll: f32, h: Hill) {
+    let fl: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA
+    let all: u32 = fl | ui.engine.TRI_SHARP_BC
+    let step = (W + 80.0) / 40.0
+    for i in 0..40 {
+        let x0 = -40.0 + i.to_f32() * step
+        let x1 = x0 + step
+        let a = p.at(x0, h.y - ridge(x0 + scroll, h.seed, h.amp, h.freq))
+        let b = p.at(x1, h.y - ridge(x1 + scroll, h.seed, h.amp, h.freq))
+        let c = p.at(x1, h.y + h.drop)
+        let d = p.at(x0, h.y + h.drop)
+        tri3(mut stage, d, a, b, h.bot, h.top, h.top, fl)
+        tri3(mut stage, d, b, c, h.bot, h.top, h.bot, all)
+    }
+}
+
+/// Full-width band from `y0` to `y1`: sky, sea, road, floor.
+priv fn band(mut stage: bloodshot.Stage, p: Plane, y0: f32, y1: f32, top: ui.Color, bot: ui.Color) {
+    stage.fill_quad_gradient([p.at(-W * 0.2, y0), p.at(W * 1.2, y0), p.at(W * 1.2, y1), p.at(-W * 0.2, y1)], [top, top, bot, bot])
+}
+
+/// Flat-bottomed puffy cloud, about 180 points wide at `s` 1. Costs 108 triangles.
+priv fn cloud(mut stage: bloodshot.Stage, p: Plane, x: f32, y: f32, s: f32, top: ui.Color, bot: ui.Color) {
+    if x - 95.0 * s > W + 40.0 || x + 95.0 * s < -40.0 { return }
+    let px: [f32; 6] = [-74.0, -40.0, 0.0, 38.0, 72.0, 4.0]
+    let py: [f32; 6] = [-9.0, -26.0, -40.0, -24.0, -8.0, -12.0]
+    let pr: [f32; 6] = [17.0, 29.0, 39.0, 28.0, 16.0, 34.0]
+    for i in 0..6 {
+        let out: Vec<ui.canvas.Pt> = []
+        for j in 0..18 {
+            let a = TAU * j.to_f32() / 18.0
+            let yy = py[i] + sin(a) * pr[i]
+            out.push(p.at(x + (px[i] + cos(a) * pr[i]) * s, y + (if yy > 6.0 { 6.0f32 } else { yy }) * s))
+        }
+        blob(mut stage, out, top, bot)
+    }
+}
+
+/// A scrolling row of blades: grass, reeds, fur, rain when stretched.
+@derive(Copy)
+pub struct Blades { pub y: f32, pub tall: f32 = 24.0, pub gap: f32 = 10.0, pub seed: f32 = 1.0, pub tip: ui.Color, pub base: ui.Color }
+
+priv fn blades(mut stage: bloodshot.Stage, p: Plane, scroll: f32, t: f32, g: Blades) {
+    let first = std.f32.floor(scroll / g.gap) - 1.0
+    let n = ((W + 60.0) / g.gap).to_u64() + 3
+    for i in 0..n {
+        let id = first + i.to_f32()
+        let x = id * g.gap + rnd(id, g.seed) * g.gap - scroll
+        let h = g.tall * (0.55 + 0.6 * rnd(id, g.seed + 1.0))
+        let bend = (0.21 + 0.18 * sin(t * 5.0 + id * 0.7)) * g.tall
+        let w = g.gap * 0.34
+        tri3(mut stage, p.at(x - w, g.y), p.at(x - bend, g.y - h), p.at(x + w, g.y), g.base, g.tip, g.base, 0u32)
+    }
+}

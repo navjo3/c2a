@@ -1,0 +1,12 @@
+{
+  "name": "c2a",
+  "description": "Animated videos from a prompt.",
+  "owner": { "name": "navjo3" },
+  "plugins": [
+    {
+      "name": "animate",
+      "source": "./",
+      "description": "Turns one prompt into a finished 2D animated video with sound."
+    }
+  ]
+}

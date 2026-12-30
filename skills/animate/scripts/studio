@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# One command for every step of an animation. Run `studio help`.
+set -euo pipefail
+SKILL="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENGINE_REPO="https://github.com/anomalyco/bloodshot"
+ENGINE_COMMIT="bfb26d366d64a7549437ed9c4e17351a04c6ed6d"   # the version every film here was made with
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1; EXE=".exe" ;; *) WIN=0; EXE="" ;; esac
+
+# The workspace holds engine/, films/, videos/ and work/. First match wins: ANIMATE_HOME,
+# a folder above the current one or above this skill that already has an engine, then ~/animate-studio.
+find_home() {
+  [ -n "${ANIMATE_HOME:-}" ] && { echo "$ANIMATE_HOME"; return; }
+  local start d
+  for start in "$PWD" "$SKILL"; do
+    d="$start"
+    while [ -n "$d" ] && [ "$d" != "/" ] && [ "$d" != "." ]; do
+      [ -f "$d/engine/workspace.blood" ] && { echo "$d"; return; }
+      d="$(dirname "$d")"
+    done
+  done
+  echo "$HOME/animate-studio"
+}
+HOME_DIR="$(find_home)"; ENGINE="$HOME_DIR/engine"
+# New styles join the repo's own library when working inside it, otherwise the workspace.
+case "$SKILL/" in "$HOME_DIR"/*) MY_STYLES="$SKILL/styles" ;; *) MY_STYLES="$HOME_DIR/styles" ;; esac
+style_dir() { local d; for d in "$MY_STYLES/$1" "$SKILL/styles/$1"; do [ -f "$d/STYLE.md" ] && { echo "$d"; return 0; }; done; return 1; }
+sha() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; }
+die() { echo "studio: $*" >&2; exit 1; }
+usage() { cat <<'H'
+studio <command>
+  setup                                    download the engine into the workspace (once, about 1.5 GB)
+  doctor                                   is everything installed and working?
+  new <film> [--size 1080x1920] [--seconds 6] [--style NAME]
+                                           start films/<film>/ from the working starter film
+  check <film>                             compile, then check every frame on the CPU
+  stills <film> <sec> [<sec> ...]          draw moments; writes work/<film>/keys.jpg
+  motion <film> <from> <to> [frames=4]     every Nth frame between two times; work/<film>/motion.jpg
+  sound <film> [name:sec:lo-hi ...]        make only the soundtrack and test it, with each cue in Hz
+  draft <film>                             quick half-size video with sound; work/<film>/draft.mp4
+  render <film>                            final video, checked; videos/<film>.mp4
+  styles                                   list saved styles
+  save-style <style> <film> <sec> ...      save an approved film's look with reference frames
+Films: films/   Finished videos: videos/   Previews: work/
+These live in the workspace, printed by `studio doctor`. Set ANIMATE_HOME to choose another folder.
+H
+}
+name_ok() { [[ "${1:-}" =~ ^[a-z][a-z0-9_]*$ ]] || die "use a name like night_train (lower case, digits, _)"; }
+film_ok() { name_ok "${1:-}"; [ -f "$HOME_DIR/films/$1/main.blood" ] || die "no film '$1' in $HOME_DIR/films (studio new $1)"; }
+env_on() {
+  [ -f "$ENGINE/workspace.blood" ] || die "no engine in $HOME_DIR; run: studio setup"
+  cd "$ENGINE"
+  if [ $WIN -eq 1 ]; then [ -f target/win/env.sh ] || die "engine setup is unfinished; run: studio setup"; source target/win/env.sh; fi
+}
+tools() { # prints what is missing; fails if anything is
+  local bad=0; ok() { echo "ok       $1"; }; no() { echo "MISSING  $1"; bad=1; }
+  command -v git >/dev/null && ok "Git" || no "Git"
+  command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null && ok "FFmpeg" || no "FFmpeg (ffmpeg and ffprobe on PATH)"
+  if [ $WIN -eq 1 ]; then
+    [ -x "/c/Program Files/LLVM/bin/clang.exe" ] || command -v clang >/dev/null && ok "LLVM" || no "LLVM 19 or newer"
+    ls -d "/c/Program Files"*"/Microsoft Visual Studio/"*/*/VC/Tools/MSVC/* >/dev/null 2>&1 && ok "Visual Studio C++ tools" || no "Visual Studio C++ Build Tools (x64) with the Windows SDK"
+    command -v glslc >/dev/null || ls /c/VulkanSDK/*/Bin/glslc.exe >/dev/null 2>&1 && ok "Vulkan SDK (glslc)" || no "Vulkan SDK (glslc)"
+  else
+    command -v clang >/dev/null && ok "Clang" || no "Clang (see the engine's docs/setup.md)"
+  fi
+  return $bad
+}
+size_px() { grep -oE 'EvenPx\([0-9]+u32\)' "$HOME_DIR/films/$1/main.blood" | grep -oE '[0-9]{3,}' | head -2 | tr '\n' ' '; }
+frame() { awk -v s="$1" 'BEGIN{ if (s !~ /^[0-9]*\.?[0-9]+$/) exit 1; printf "%d", s*60+0.5 }' || die "'$1' is not a time in seconds"; }
+build() {
+  local src="$HOME_DIR/films/$1" dst="$ENGINE/src/examples/studies/$1" f
+  mkdir -p "$dst" "$HOME_DIR/work/$1"
+  for f in "$dst"/*.blood; do [ -e "$f" ] && [ ! -e "$src/$(basename "$f")" ] && rm -- "$f"; done
+  for f in "$src"/*.blood; do cmp -s "$f" "$dst/$(basename "$f")" || cp "$f" "$dst/"; done
+  env_on
+  local log="$HOME_DIR/work/$1/build.log" stamp="$HOME_DIR/work/$1/built.sha" now
+  now="$({ git rev-parse HEAD; cat "$src"/*.blood; } | sha)"
+  [ -f "./target/$1$EXE" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$now" ] && return 0
+  rm -f "$stamp"
+  ./scripts/bloodshot build "$1" >"$log" 2>&1 || { cut -c1-600 "$log" | head -80; die "'$1' does not compile (above)"; }
+  echo "$now" > "$stamp"
+}
+sheet() { # film out frames...
+  local film="$1" out="$2"; shift 2; local dir="$HOME_DIR/work/$film/frames" n=$# i=0 in=() scale="" tags="" lay="" w h tw th cols f
+  mkdir -p "$dir"
+  "./target/$film$EXE" --stills "$dir" --at "$(printf 'f%s,' "$@" | sed 's/,$//')" >"$HOME_DIR/work/$film/stills.log" 2>&1 || { tail -5 "$HOME_DIR/work/$film/stills.log"; die "drawing failed (is a time past the end?)"; }
+  read -r w h <<<"$(size_px "$film")"
+  if [ "$w" -ge "$h" ]; then tw=480; cols=4; else tw=270; cols=8; fi; th=$(( h * tw / w / 2 * 2 ))
+  for f in "$@"; do in+=(-i "$dir/f$f.png"); scale+="[$i]scale=$tw:$th[s$i];"; tags+="[s$i]"; lay+="|$(( (i%cols)*tw ))_$(( (i/cols)*th ))"; i=$((i+1)); done
+  if [ "$n" -eq 1 ]; then ffmpeg -v error -y "${in[@]}" -vf "scale=$((tw*2)):-2" -frames:v 1 -update 1 -q:v 2 "$out"
+  else ffmpeg -v error -y "${in[@]}" -filter_complex "${scale}${tags}xstack=inputs=$n:layout=${lay:1}:fill=black" -frames:v 1 -update 1 -q:v 2 "$out"; fi
+  echo "sheet: $out   (full size: $dir/f<frame>.png, frame = seconds x 60)"
+}
+level() { ffmpeg -hide_banner -nostats -ss "$2" -t 0.12 -i "$1" -af "highpass=f=$3:p=2,lowpass=f=$4:p=2,volumedetect" -f null - 2>&1 | sed -n 's/.*mean_volume: \(-*[0-9.]*\) dB.*/\1/p'; }
+sound_test() { # wav cues...
+  local wav="$1" c n at band lo hi a b; shift
+  ./scripts/bloodshot qa --audio "$wav" 2>&1 | grep -E "audio_qa" | cut -c1-260 || true
+  for c in "$@"; do
+    IFS=: read -r n at band <<<"$c"; [ -n "$band" ] || die "cue '$c' should look like bell:2.1:1800-3000"
+    lo="${band%-*}"; hi="${band#*-}"
+    b="$(level "$wav" "$(awk -v t="$at" 'BEGIN{x=t-0.14; print (x<0?0:x)}')" "$lo" "$hi")"; a="$(level "$wav" "$at" "$lo" "$hi")"
+    awk -v n="$n" -v a="${a:--91}" -v b="${b:--91}" 'BEGIN{d=a-b; printf "cue %-12s %+5.1f dB  %s\n", n, d, (d>=6?"clear":(d>=3?"faint":"BURIED"))}'
+  done
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  help|-h|--help) usage ;;
+  setup)
+    tools || die "install what is missing above, then run setup again (links are in the README)"
+    mkdir -p "$HOME_DIR"; echo "workspace: $HOME_DIR"
+    if [ ! -f "$ENGINE/workspace.blood" ]; then
+      [ ! -e "$ENGINE" ] || [ -d "$ENGINE/.git" ] || die "$ENGINE exists but is not the engine; move it away first"
+      git init -q "$ENGINE"
+      git -C "$ENGINE" -c core.autocrlf=false fetch -q --depth 1 "$ENGINE_REPO" "$ENGINE_COMMIT" || die "could not download the engine"
+      git -C "$ENGINE" config core.autocrlf false; git -C "$ENGINE" config core.longpaths true
+      git -C "$ENGINE" checkout -q --detach FETCH_HEAD
+    fi
+    cd "$ENGINE"
+    # On Windows the engine's own `setup` can stop at mkdir -m 700 in Git Bash; its PowerShell script does the whole job.
+    if [ $WIN -eq 1 ]; then powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/windows-setup.ps1; else ./scripts/bloodshot setup; fi || die "engine setup failed (above)"
+    echo "ready. Check with: studio doctor" ;;
+  doctor)
+    bad=0; echo "workspace: $HOME_DIR"; tools || bad=1
+    if [ -f "$ENGINE/workspace.blood" ]; then
+      at="$(git -C "$ENGINE" rev-parse HEAD 2>/dev/null || true)"
+      [ "$at" = "$ENGINE_COMMIT" ] && ok "Bloodshot ${at:0:7}" || { echo "NOTE     engine is at ${at:0:7}, tested with ${ENGINE_COMMIT:0:7}"; }
+      { [ $WIN -eq 0 ] || [ -f "$ENGINE/target/win/env.sh" ]; } && ok "engine setup" || no "engine setup (studio setup)"
+    else echo "MISSING  Bloodshot engine (studio setup)"; bad=1; fi
+    free=$(df -Pk "$(dirname "$HOME_DIR")" 2>/dev/null | awk 'NR==2{printf "%d",$4/1048576}'); [ "${free:-0}" -ge 5 ] && echo "ok       disk: ${free} GB free" || { echo "MISSING  disk space (${free:-?} GB free, want 5)"; bad=1; }
+    exit $bad ;;
+  new)
+    film="${1:-}"; name_ok "$film"; shift; size=1080x1920; secs=6; style=""
+    while [ $# -gt 0 ]; do case "$1" in --size) size="$2"; shift 2;; --seconds) secs="$2"; shift 2;; --style) style="$2"; shift 2;; *) die "unknown option $1";; esac; done
+    dst="$HOME_DIR/films/$film"; [ -e "$dst" ] && die "films/$film already exists"
+    [[ "$size" =~ ^[0-9]+x[0-9]+$ ]] || die "--size looks like 1080x1920"; pw="${size%x*}"; ph="${size#*x}"
+    [ $((pw%4)) -eq 0 ] && [ $((ph%4)) -eq 0 ] || die "width and height must divide by 4"
+    sd=""; [ -z "$style" ] || sd="$(style_dir "$style")" || die "no style '$style' (studio styles)"
+    secs="$(awk -v s="$secs" 'BEGIN{ if (s !~ /^[0-9]*\.?[0-9]+$/ || s<=0) exit 1; printf "%.3f", s }')" || die "--seconds must be a number"
+    mkdir -p "$dst"; title="$(echo "$film" | tr _ ' ' | awk '{for(i=1;i<=NF;i++)$i=toupper(substr($i,1,1)) substr($i,2)}1')"
+    parts=("$SKILL"/kit/*.blood); [ -n "$sd" ] && [ -f "$sd/parts.blood" ] && parts+=("$sd/parts.blood")
+    for f in "${parts[@]}"; do sed -e "s/bloodshot\.FILM/bloodshot.$film/; s/FILM/$film/g; s/TITLE/$title/g; s/@SECONDS@/$secs/; s/@PW@/$pw/; s/@PH@/$ph/; s/@W@/$((pw/2)).0/; s/@H@/$((ph/2)).0/" "$f" > "$dst/$(basename "$f")"; done
+    echo "created films/$film ($size, ${secs}s)"; [ -z "$style" ] || echo "style: read $sd/STYLE.md and look at its frames" ;;
+  check) film_ok "${1:-}"; build "$1"; out="$("./target/$1$EXE" --lint 2>&1 || true)"; echo "$out" | cut -c1-400 | tail -25; grep -q CLEAN <<<"$out" ;;
+  stills) film_ok "${1:-}"; film="$1"; shift; [ $# -gt 0 ] || die "give at least one time"; fs=(); for s in "$@"; do fs+=("$(frame "$s")"); done; build "$film"; sheet "$film" "$HOME_DIR/work/$film/keys.jpg" "${fs[@]}" ;;
+  motion) film_ok "${1:-}"; a="$(frame "${2:-0}")"; b="$(frame "${3:-1}")"; n="${4:-4}"; fs=($(seq "$a" "$n" "$b")); [ ${#fs[@]} -ge 2 ] && [ ${#fs[@]} -le 48 ] || die "that makes ${#fs[@]} frames; choose 2 to 48"; build "$1"; sheet "$1" "$HOME_DIR/work/$1/motion.jpg" "${fs[@]}" ;;
+  sound) film_ok "${1:-}"; film="$1"; shift; build "$film"; "./target/$film$EXE" --still "$HOME_DIR/work/$film/x.png" --at f0 --audio-out "$HOME_DIR/work/$film/sound.wav" >"$HOME_DIR/work/$film/sound.log" 2>&1 || { tail -5 "$HOME_DIR/work/$film/sound.log"; die "sound failed"; }; sound_test "$HOME_DIR/work/$film/sound.wav" "$@" ;;
+  draft) film_ok "${1:-}"; build "$1"; read -r w h <<<"$(size_px "$1")"; out="$HOME_DIR/work/$1/draft.mp4"
+    "./target/$1$EXE" --render "$out" --size "$((w/2))x$((h/2))" --scale 1 --fps 30 --shutter-samples 4 >"$HOME_DIR/work/$1/draft.log" 2>&1 || { tail -8 "$HOME_DIR/work/$1/draft.log" | cut -c1-400; die "draft failed"; }
+    grep "rendered:" "$HOME_DIR/work/$1/draft.log" | grep -oE '\([0-9]+x[0-9]+ @.*ms' ; echo "draft: $out" ;;
+  render) film_ok "${1:-}"; build "$1"; read -r w h <<<"$(size_px "$1")"; out="$HOME_DIR/videos/$1.mp4"; tmp="$HOME_DIR/work/$1/final.mp4"; log="$HOME_DIR/work/$1/render.log"
+    "./target/$1$EXE" --render "$tmp" >"$log" 2>&1 || { tail -8 "$log" | cut -c1-400; die "render failed"; }
+    grep "rendered:" "$log" | grep -oE '\([0-9]+x[0-9]+ @.*ms' || true
+    got="$(ffprobe -v error -select_streams v -show_entries stream=width,height,nb_frames -of csv=p=0 "$tmp")"; echo "video: $got (expected $w,$h)"
+    [[ "$got" == "$w,$h,"* ]] || die "wrong size"
+    ffmpeg -v error -xerror -i "$tmp" -f null - || die "the file does not play all the way through"
+    [ -n "$(ffprobe -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 "$tmp")" ] || die "the file has no sound"
+    black="$(ffmpeg -hide_banner -i "$tmp" -vf blackdetect=d=0.05 -an -f null - 2>&1 | grep -c black_start || true)"; echo "black stretches: $black"
+    ffmpeg -v error -y -i "$tmp" -ar 48000 -c:a pcm_s16le "$HOME_DIR/work/$1/final.wav"; sound_test "$HOME_DIR/work/$1/final.wav"
+    mkdir -p "$HOME_DIR/videos/old"; [ -f "$out" ] && mv "$out" "$HOME_DIR/videos/old/$1_$(date +%Y%m%d_%H%M%S).mp4"
+    mv "$tmp" "$out"; echo "final: $out" ;;
+  styles) found=0; seen=" "; for d in "$MY_STYLES"/*/ "$SKILL"/styles/*/; do [ -f "$d/STYLE.md" ] || continue; n="$(basename "$d")"; case "$seen" in *" $n "*) continue ;; esac; seen="$seen$n "; found=1; echo "$n: $(sed -n 's/^summary: //p' "$d/STYLE.md" | head -1)"; done; [ $found -eq 1 ] || echo "no saved styles yet" ;;
+  save-style) style="${1:-}"; name_ok "$style"; film="${2:-}"; film_ok "$film"; shift 2; [ $# -gt 0 ] || die "give 3 to 5 times for the reference frames"
+    d="$MY_STYLES/$style"; ! style_dir "$style" >/dev/null || die "style '$style' already exists"
+    fs=(); for s in "$@"; do fs+=("$(frame "$s")"); done; build "$film"; sheet "$film" "$HOME_DIR/work/$film/keys.jpg" "${fs[@]}" >/dev/null
+    mkdir -p "$d/source"; cp "$HOME_DIR/films/$film"/*.blood "$d/source/"; cp "$HOME_DIR/work/$film/keys.jpg" "$d/frames.jpg"
+    sed -e "s/@STYLE@/$style/; s/@FILM@/$film/; s/@ENGINE@/$(git -C "$ENGINE" rev-parse --short HEAD)/" "$SKILL/reference/style-template.md" > "$d/STYLE.md"
+    echo "created $d; now fill in STYLE.md and write parts.blood (see reference/styles.md)" ;;
+  *) usage; die "unknown command '$cmd'" ;;
+esac

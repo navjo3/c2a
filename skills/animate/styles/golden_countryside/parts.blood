@@ -1,0 +1,579 @@
+/// Golden countryside parts: a cyclist in a coral jacket, birds, and a sunny road between fields.
+/// Scenery takes `dist`, the points travelled so far, so the world can speed up, slow down or stop.
+/// People and bikes live in a GcSpace: metres, x forward, y up from the ground.
+namespace bloodshot.FILM
+
+/// Heights were designed on a 960-point-tall canvas; this moves them so the ground stays at the bottom.
+priv const GC_Y: f32 = H - 960.0
+pub const GC_GROUND: f32 = H - 158.0
+pub const GC_RAIL: f32 = H - 270.0
+pub const GC_FENCE: f32 = 0.84
+priv const GC_WHEEL: f32 = 0.34
+
+/// The film's camera: `push` zooms in, `tilt` lowers the near world. Film used 0.13 and 30 over the whole ride.
+@derive(Copy)
+pub struct GcCam { pub push: f32 = 0.0, pub tilt: f32 = 0.0 }
+pub fn GcCam.plane(c: GcCam, depth: f32) -> Plane { Plane { k: 1.0 + c.push * depth, dy: c.tilt * depth } }
+
+// ---------------------------------------------------------------- scenery, back to front
+
+priv fn gc_sky(mut stage: bloodshot.Stage, cam: GcCam) {
+    let c0 = rgb(70u8, 156u8, 205u8)
+    let c1 = rgb(150u8, 208u8, 222u8)
+    let c2 = rgb(255u8, 226u8, 176u8)
+    let low = GC_Y + 700.0
+    let mid = low * 0.4714
+    stage.fill_quad_gradient([pt(-20.0, -20.0), pt(W + 20.0, -20.0), pt(W + 20.0, mid), pt(-20.0, mid)], [c0, c0, c1, c1])
+    stage.fill_quad_gradient([pt(-20.0, mid), pt(W + 20.0, mid), pt(W + 20.0, low), pt(-20.0, low)], [c1, c1, c2, c2])
+    // Above the far ridge on any canvas shape.
+    let clear = GC_Y + 452.0
+    let sun = cam.plane(0.10).at(W * 0.7556, if clear < 62.0 { 62.0f32 } else { clear })
+    glow(mut stage, sun, 330.0, 330.0, rgb(255u8, 221u8, 150u8), 0.75)
+    oval(mut stage, sun, 43.0, 43.0, 0.0, rgb(255u8, 250u8, 224u8), rgb(255u8, 238u8, 184u8), 36)
+}
+
+priv fn gc_clouds(mut stage: bloodshot.Stage, cam: GcCam, t: f32) {
+    let far = cam.plane(0.14)
+    let top = rgb(255u8, 253u8, 246u8)
+    let bot = rgb(247u8, 222u8, 200u8)
+    let d = 9.0 * t
+    let u = (GC_Y + 700.0) / 700.0
+    let z = 0.4 + 0.6 * u
+    cloud(mut stage, far, W * 0.226 - d, 190.0 * u, 1.05 * z, top, bot)
+    cloud(mut stage, far, W * 0.80 - d * 0.8, 120.0 * u, 0.72 * z, top, bot)
+    cloud(mut stage, far, W * 0.611 - d * 0.6, 318.0 * u, 0.55 * z, top, bot)
+    cloud(mut stage, far, W + 50.0 - d * 1.2, 262.0 * u, 0.86 * z, top, bot)
+}
+
+/// `kind` under 0.45 is a poplar, above is a round tree.
+priv fn gc_tree(mut stage: bloodshot.Stage, p: Plane, x: f32, y: f32, s: f32, kind: f32, sway: f32, top: ui.Color, bot: ui.Color) {
+    bar(mut stage, p.at(x, y + 4.0), p.at(x + sway * 0.3, y - 26.0 * s), 5.0 * s * p.k, rgb(104u8, 82u8, 66u8))
+    if kind < 0.45 {
+        // Poplar
+        oval(mut stage, p.at(x + sway * 0.7, y - 58.0 * s), 15.0 * s * p.k, 46.0 * s * p.k, sway * 0.006, top, bot, 18)
+    } else {
+        oval(mut stage, p.at(x - 15.0 * s + sway * 0.5, y - 38.0 * s), 20.0 * s * p.k, 18.0 * s * p.k, 0.0, top, bot, 14)
+        oval(mut stage, p.at(x + 16.0 * s + sway * 0.5, y - 40.0 * s), 19.0 * s * p.k, 18.0 * s * p.k, 0.0, top, bot, 14)
+        oval(mut stage, p.at(x + sway, y - 57.0 * s), 25.0 * s * p.k, 23.0 * s * p.k, 0.0, top, bot, 18)
+    }
+}
+
+/// Blue ridges, green hills with trees, and the golden field.
+priv fn gc_hills(mut stage: bloodshot.Stage, cam: GcCam, t: f32, dist: f32) {
+    hill(mut stage, cam.plane(0.03), dist * 0.03, Hill { y: GC_Y + 566.0, amp: 46.0, freq: 0.011, seed: 1.7, drop: 90.0, top: rgb(150u8, 178u8, 196u8), bot: rgb(222u8, 214u8, 196u8) })
+    hill(mut stage, cam.plane(0.06), dist * 0.06, Hill { y: GC_Y + 598.0, amp: 30.0, freq: 0.013, seed: 4.2, drop: 80.0, top: rgb(126u8, 166u8, 164u8), bot: rgb(196u8, 206u8, 170u8) })
+    hill(mut stage, cam.plane(0.14), dist * 0.14, Hill { y: GC_Y + 632.0, amp: 22.0, freq: 0.010, seed: 0.6, drop: 80.0, top: rgb(134u8, 178u8, 112u8), bot: rgb(176u8, 200u8, 116u8) })
+
+    // Trees standing on the middle hill line.
+    let mid = cam.plane(0.24)
+    let s2 = dist * 0.24
+    hill(mut stage, cam.plane(0.24), dist * 0.24, Hill { y: GC_Y + 664.0, amp: 14.0, freq: 0.009, seed: 2.9, drop: 90.0, top: rgb(116u8, 164u8, 82u8), bot: rgb(158u8, 188u8, 88u8) })
+    let first = std.f32.floor(s2 / 74.0) - 1.0
+    for i in 0..((W + 200.0) / 74.0).to_u64() {
+        let id = first + i.to_f32()
+        if rnd(id, 3.0) > 0.30 {
+            let x = id * 74.0 + rnd(id, 1.0) * 46.0 - s2
+            if x < -45.0 || x > W + 45.0 { continue }
+            let y = GC_Y + 666.0 - ridge(x + s2, 2.9, 14.0, 0.009)
+            gc_tree(mut stage, mid, x, y, 0.72 + rnd(id, 2.0) * 0.55, rnd(id, 5.0), sin(t * 1.7 + id) * 2.0, rgb(92u8, 146u8, 78u8), rgb(52u8, 104u8, 74u8))
+        }
+    }
+
+    // Golden field with furrows running to the horizon.
+    let f = cam.plane(0.55)
+    let hay = rgb(238u8, 200u8, 104u8)
+    let hay2 = rgb(222u8, 170u8, 74u8)
+    stage.fill_quad_gradient([f.at(-40.0, GC_Y + 676.0), f.at(W + 40.0, GC_Y + 676.0), f.at(W + 40.0, GC_Y + 748.0), f.at(-40.0, GC_Y + 748.0)], [hay, hay, hay2, hay2])
+    let s3 = dist * 0.55
+    let k3 = std.f32.floor(s3 / 58.0) - 3.0
+    for i in 0..((W + 388.0) / 58.0).to_u64() {
+        let x = (k3 + i.to_f32()) * 58.0 - s3
+        let near = x
+        let away = W * 0.5 + (x - W * 0.5) * 0.72
+        let ink = bloodshot.with_alpha(rgb(190u8, 134u8, 54u8), 0.42)
+        stage.fill_polygon([f.at(away, GC_Y + 676.5), f.at(away + 2.0, GC_Y + 676.5), f.at(near + 9.0, GC_Y + 748.0), f.at(near, GC_Y + 748.0)], ink, 1.0)
+    }
+}
+
+/// Birds sit on the rail at `cam.plane(GC_FENCE).at(x, GC_RAIL)`.
+priv fn gc_fence(mut stage: bloodshot.Stage, cam: GcCam, dist: f32) {
+    let p = cam.plane(GC_FENCE)
+    let s = dist * GC_FENCE
+    let wood = rgb(150u8, 112u8, 84u8)
+    let lit = rgb(196u8, 156u8, 118u8)
+    bar(mut stage, p.at(-40.0, GC_RAIL + 3.0), p.at(W + 40.0, GC_RAIL + 3.0), 6.5 * p.k, lit)
+    bar(mut stage, p.at(-40.0, GC_RAIL + 27.0), p.at(W + 40.0, GC_RAIL + 27.0), 6.0 * p.k, wood)
+    let first = std.f32.floor(s / 132.0)
+    for i in 0..((W + 264.0) / 132.0).to_u64() {
+        let x = (first + i.to_f32()) * 132.0 - s
+        let lean = (rnd(first + i.to_f32(), 8.0) - 0.5) * 5.0
+        stage.fill_polygon([p.at(x - 5.0 + lean, GC_RAIL - 9.0), p.at(x + 5.0 + lean, GC_RAIL - 9.0), p.at(x + 6.0, GC_Y + 752.0), p.at(x - 6.0, GC_Y + 752.0)], lit, 1.0)
+        stage.fill_polygon([p.at(x + 1.5 + lean, GC_RAIL - 9.0), p.at(x + 5.0 + lean, GC_RAIL - 9.0), p.at(x + 6.0, GC_Y + 752.0), p.at(x + 2.0, GC_Y + 752.0)], wood, 1.0)
+    }
+}
+
+priv fn gc_road(mut stage: bloodshot.Stage, cam: GcCam, t: f32, dist: f32) {
+    let p = cam.plane(1.0)
+    let s = dist
+    let verge = rgb(124u8, 168u8, 74u8)
+    let verge2 = rgb(94u8, 142u8, 66u8)
+    stage.fill_quad_gradient([p.at(-60.0, GC_Y + 734.0), p.at(W + 60.0, GC_Y + 734.0), p.at(W + 60.0, GC_Y + 764.0), p.at(-60.0, GC_Y + 764.0)], [verge, verge, verge2, verge2])
+    blades(mut stage, cam.plane(0.98), dist * 0.92, t, Blades { y: GC_Y + 742.0, tall: 19.0, gap: 9.0, seed: 11.0, tip: rgb(168u8, 198u8, 92u8), base: verge2 })
+
+    let r0 = rgb(126u8, 124u8, 136u8)
+    let r1 = rgb(88u8, 88u8, 106u8)
+    stage.fill_quad_gradient([p.at(-60.0, GC_Y + 758.0), p.at(W + 60.0, GC_Y + 758.0), p.at(W + 60.0, GC_Y + 884.0), p.at(-60.0, GC_Y + 884.0)], [r0, r0, r1, r1])
+    let paint = rgb(240u8, 232u8, 214u8)
+    stage.fill_polygon([p.at(-60.0, GC_Y + 763.0), p.at(W + 60.0, GC_Y + 763.0), p.at(W + 60.0, GC_Y + 766.0), p.at(-60.0, GC_Y + 766.0)], paint, 0.75)
+    let first = std.f32.floor(s / 210.0) - 1.0
+    for i in 0..((W + 510.0) / 210.0).to_u64() {
+        let x = (first + i.to_f32()) * 210.0 - s
+        stage.fill_polygon([p.at(x + 3.0, GC_Y + 781.0), p.at(x + 105.0, GC_Y + 781.0), p.at(x + 102.0, GC_Y + 786.0), p.at(x, GC_Y + 786.0)], paint, 0.9)
+    }
+    // Patches and pebbles keep the surface from looking like a flat band.
+    let k = std.f32.floor(s / 37.0) - 2.0
+    for i in 0..((W + 200.0) / 37.0).to_u64() {
+        let id = k + i.to_f32()
+        let x = id * 37.0 - s
+        let y = GC_Y + 794.0 + rnd(id, 21.0) * 80.0
+        let w = 5.0 + rnd(id, 22.0) * 22.0
+        let ink = if rnd(id, 23.0) > 0.5 { rgb(70u8, 70u8, 90u8) } else { rgb(150u8, 146u8, 156u8) }
+        stage.fill_polygon([p.at(x, y), p.at(x + w, y - 1.0), p.at(x + w + 3.0, y + 1.3), p.at(x + 2.0, y + 2.0)], ink, 0.45)
+    }
+    stage.fill_polygon([p.at(-60.0, GC_Y + 868.0), p.at(W + 60.0, GC_Y + 868.0), p.at(W + 60.0, GC_Y + 873.0), p.at(-60.0, GC_Y + 873.0)], paint, 0.85)
+}
+
+/// Near verge with wild flowers. Paint it last, over the subject.
+priv fn gc_verge(mut stage: bloodshot.Stage, cam: GcCam, t: f32, dist: f32) {
+    let p = cam.plane(1.0)
+    let a = rgb(98u8, 146u8, 62u8)
+    let b = rgb(42u8, 92u8, 54u8)
+    stage.fill_quad_gradient([p.at(-80.0, GC_Y + 880.0), p.at(W + 80.0, GC_Y + 880.0), p.at(W + 80.0, GC_Y + 990.0), p.at(-80.0, GC_Y + 990.0)], [a, a, b, b])
+    blades(mut stage, cam.plane(1.0), dist * 1.14, t, Blades { y: GC_Y + 890.0, tall: 30.0, gap: 11.0, seed: 31.0, tip: rgb(156u8, 190u8, 82u8), base: a })
+    // Wild flowers in the near verge.
+    let s = dist * 1.2
+    let first = std.f32.floor(s / 64.0) - 1.0
+    for i in 0..((W + 228.0) / 64.0).to_u64() {
+        let id = first + i.to_f32()
+        let x = id * 64.0 + rnd(id, 41.0) * 50.0 - s
+        let y = GC_Y + 894.0 + rnd(id, 42.0) * 30.0
+        let ink = if rnd(id, 43.0) > 0.55 { rgb(255u8, 246u8, 230u8) } else { rgb(240u8, 96u8, 82u8) }
+        bar(mut stage, p.at(x, y + 22.0), p.at(x, y), 2.0, rgb(70u8, 122u8, 56u8))
+        oval(mut stage, p.at(x, y), 5.2, 4.6, 0.0, ink, ink, 9)
+    }
+    blades(mut stage, cam.plane(1.0), dist * 1.45, t, Blades { y: GC_Y + 972.0, tall: 62.0, gap: 24.0, seed: 51.0, tip: rgb(92u8, 144u8, 66u8), base: rgb(24u8, 66u8, 48u8) })
+}
+
+// ---------------------------------------------------------------- birds
+
+/// Perched bird centred at `c`, 12 points above its rail. `alert` 0..1 turns the head back and lifts it.
+priv fn gc_bird_sit(mut stage: bloodshot.Stage, c: ui.canvas.Pt, alert: f32) {
+    let body = rgb(58u8, 72u8, 100u8)
+    let belly = rgb(236u8, 206u8, 178u8)
+    let wing = rgb(40u8, 52u8, 78u8)
+    oval(mut stage, pt(c.x - 12.2, c.y + 6.8), 13.5, 4.1, 0.5, wing, wing, 10)
+    oval(mut stage, c, 10.8, 13.5, 0.35, body, belly, 16)
+    oval(mut stage, pt(c.x + 2.7 - alert * 4.1, c.y - 13.5 - alert * 2.7), 8.1, 7.8, 0.0, body, body, 14)
+    let face = if alert > 0.5 { -1.0f32 } else { 1.0f32 }
+    let hx = c.x + 2.7 - alert * 4.1
+    let hy = c.y - 13.5 - alert * 2.7
+    stage.fill_polygon([pt(hx + face * 6.8, hy - 2.7), pt(hx + face * 14.9, hy + 0.8), pt(hx + face * 6.8, hy + 3.2)], rgb(244u8, 166u8, 60u8), 1.0)
+    oval(mut stage, pt(hx + face * 3.2, hy - 1.4), 1.8, 1.8, 0.0, rgb(250u8, 250u8, 250u8), rgb(250u8, 250u8, 250u8), 7)
+}
+
+/// Flying bird facing right. `turn` tips it (-0.85 climbing, -0.1 level), `beat` -1..1 is the wing, `sz` near 1.4.
+priv fn gc_bird_fly(mut stage: bloodshot.Stage, c: ui.canvas.Pt, turn: f32, beat: f32, sz: f32) {
+    let body = rgb(58u8, 72u8, 100u8)
+    let belly = rgb(236u8, 206u8, 178u8)
+    let wing = rgb(40u8, 52u8, 78u8)
+    let ct = cos(turn)
+    let st = sin(turn)
+    // Wings: root on the back, tip swings through the beat, far wing first.
+    for side in 0..2 {
+        let near = side.to_f32()
+        let lift = -beat * 23.0 - 3.0
+        let ox = -3.0 + near * 3.0
+        let tipx = -13.0 - near * 2.0
+        let w: [ui.canvas.Pt; 4] = [
+            pt(c.x + (ox + 7.0) * sz * ct, c.y + (ox + 7.0) * sz * st - 2.0),
+            pt(c.x + (tipx + 8.0) * sz, c.y + (lift * 0.62 - 3.0) * sz),
+            pt(c.x + tipx * sz, c.y + lift * sz),
+            pt(c.x + (ox - 8.0) * sz * ct, c.y + (ox - 8.0) * sz * st),
+        ]
+        if side == 0 { blob(mut stage, w, wing, wing) }
+        if side == 1 {
+            oval(mut stage, pt(c.x - 12.0 * sz * ct, c.y - 12.0 * sz * st), 9.0 * sz, 2.8 * sz, turn, wing, wing, 9)
+            oval(mut stage, c, 11.5 * sz, 6.4 * sz, turn, body, belly, 16)
+            let hx = c.x + 11.0 * sz * ct
+            let hy = c.y + 11.0 * sz * st - 2.0
+            oval(mut stage, pt(hx, hy), 5.4 * sz, 5.0 * sz, 0.0, body, body, 12)
+            stage.fill_polygon([pt(hx + 4.0, hy - 2.0), pt(hx + 11.0, hy), pt(hx + 4.0, hy + 2.2)], rgb(244u8, 166u8, 60u8), 1.0)
+            blob(mut stage, w, bloodshot.mix_color(wing, body, 0.6), wing)
+        }
+    }
+}
+
+/// Bird `n` leaving a perch at screen point `from`, `q` seconds after take-off, drifting right at `gain` points a second.
+priv fn gc_takeoff(mut stage: bloodshot.Stage, p: Plane, from: ui.canvas.Pt, q: f32, n: f32, gain: f32, back: f32) {
+    let lag: f32 = 0.21 + rnd(n, 63.0) * 0.07
+    let settle = 1.0 - std.f32.exp(-q / lag)
+    let x = from.x - back * q + (gain + rnd(n, 64.0) * 46.0) * (q - lag * settle)
+    let climb = 300.0 + n * 34.0 + rnd(n, 65.0) * 40.0
+    let y = from.y - climb * (1.0 - std.f32.exp(-q / 0.72)) - 14.0 * q + 7.0 * sin(q * 3.0 + n * 2.0)
+    gc_bird_fly(mut stage, p.at(x, y), -0.75 * std.f32.exp(-q / 0.6) - 0.10, sin(TAU * (8.5 - 2.6 * settle) * q + n * 1.3), 1.45 - 0.02 * n)
+}
+
+// ---------------------------------------------------------------- people
+
+/// Metres to canvas: `x`,`y` is where the ground origin sits, `s` is points per metre (film: 225).
+@derive(Copy)
+pub struct GcSpace { pub p: Plane, pub x: f32, pub y: f32, pub s: f32 = 225.0 }
+pub fn GcSpace.at(b: GcSpace, x: f32, y: f32) -> ui.canvas.Pt { b.p.at(b.x + x * b.s, b.y - y * b.s) }
+pub fn GcSpace.pt(b: GcSpace, m: ui.canvas.Pt) -> ui.canvas.Pt { b.at(m.x, m.y) }
+pub fn GcSpace.r(b: GcSpace, m: f32) -> f32 { m * b.s * b.p.k }
+
+/// Clothes and bike colours. Start from gc_look() and change what the new character needs.
+@derive(Copy)
+pub struct GcLook {
+    pub coat: ui.Color, pub coat2: ui.Color, pub jeans: ui.Color, pub jeans2: ui.Color, pub shoe: ui.Color
+    pub scarf: ui.Color, pub scarf2: ui.Color, pub skin: ui.Color, pub skin2: ui.Color, pub hair: ui.Color, pub hair2: ui.Color
+    pub frame: ui.Color, pub frame2: ui.Color
+}
+priv fn gc_look() -> GcLook {
+    GcLook {
+        coat: rgb(244u8, 106u8, 70u8), coat2: rgb(204u8, 62u8, 56u8), jeans: rgb(58u8, 78u8, 128u8), jeans2: rgb(40u8, 54u8, 98u8), shoe: rgb(232u8, 86u8, 62u8)
+        scarf: rgb(255u8, 200u8, 76u8), scarf2: rgb(232u8, 152u8, 44u8), skin: rgb(248u8, 194u8, 154u8), skin2: rgb(226u8, 150u8, 116u8), hair: rgb(112u8, 58u8, 44u8), hair2: rgb(74u8, 36u8, 38u8)
+        frame: rgb(28u8, 158u8, 146u8), frame2: rgb(18u8, 112u8, 112u8)
+    }
+}
+/// The far limb: the same colour in shade.
+priv fn gc_shade(c: ui.Color) -> ui.Color { bloodshot.mix_color(c, rgb(24u8, 20u8, 48u8), 0.34) }
+
+/// Face controls. `look` and `joy` 0..1: eyes and brow lift, smile opens to a laugh. `open` 1 is an open eye, 0 shut.
+@derive(Copy)
+pub struct GcFace { pub tilt: f32 = -0.06, pub look: f32 = 0.0, pub joy: f32 = 0.0, pub open: f32 = 1.0, pub helmet: bool = true }
+
+/// Head space: radius 1, x toward the face, y up.
+@derive(Copy)
+priv struct GcSkull { b: GcSpace, c: ui.canvas.Pt, ct: f32, st: f32, r: f32 }
+priv fn GcSkull.at(k: GcSkull, x: f32, y: f32) -> ui.canvas.Pt {
+    k.b.at(k.c.x + (x * k.ct - y * k.st) * k.r, k.c.y + (x * k.st + y * k.ct) * k.r)
+}
+
+/// Scarf tail, hair or cloth trailing from `root`, sizes in metres.
+priv fn gc_streamer(mut stage: bloodshot.Stage, b: GcSpace, root: ui.canvas.Pt, t: f32, len: f32, w0: f32, w1: f32, droop: f32, phase: f32, top: ui.Color, bot: ui.Color) {
+    ribbon(mut stage, b.pt(root), t, Ribbon { len: b.r(len), w0: b.r(w0), w1: b.r(w1), droop: b.r(droop), wave: b.r(0.052), phase }, top, bot)
+}
+
+priv fn gc_head(mut stage: bloodshot.Stage, b: GcSpace, c: ui.canvas.Pt, f: GcFace, l: GcLook, t: f32) {
+    let tilt = f.tilt
+    let r: f32 = 0.150
+    let skin = l.skin
+    let skin2 = l.skin2
+    let hair = l.hair
+    let hair2 = l.hair2
+    let ct = cos(tilt)
+    let st = sin(tilt)
+    // Head space: radius 1, x toward the face, y up.
+    let hx: [f32; 12] = [0.50, 0.80, 0.86, 1.10, 0.93, 0.92, 0.74, 0.24, -0.34, -0.72, -0.52, 0.0]
+    let hy: [f32; 12] = [0.70, 0.36, 0.10, -0.10, -0.24, -0.46, -0.80, -0.92, -0.66, 0.0, 0.62, 0.92]
+    let face: Vec<ui.canvas.Pt> = []
+    for i in 0..12 { face.push(b.at(c.x + (hx[i] * ct - hy[i] * st) * r, c.y + (hx[i] * st + hy[i] * ct) * r)) }
+
+    let tail = pt(c.x + (-0.86 * ct - 0.02 * st) * r, c.y + (-0.86 * st + 0.02 * ct) * r)
+    gc_streamer(mut stage, b, tail, t, 0.34, 0.050, 0.012, 0.09, 0.4, hair, hair2)
+    // Hair behind the ear
+    let kx: [f32; 7] = [-0.10, -0.62, -0.98, -1.00, -0.70, -0.24, 0.02]
+    let ky: [f32; 7] = [0.72, 0.62, 0.22, -0.26, -0.62, -0.66, -0.10]
+    blob(mut stage, smooth(face, 4), skin, skin2)
+    let locks: Vec<ui.canvas.Pt> = []
+    for i in 0..7 { locks.push(b.at(c.x + (kx[i] * ct - ky[i] * st) * r, c.y + (kx[i] * st + ky[i] * ct) * r)) }
+    blob(mut stage, smooth(locks, 4), hair, hair2)
+
+    let k = GcSkull { b, c, ct, st, r }
+    oval(mut stage, k.at(-0.06, -0.14), b.r(0.030), b.r(0.040), -tilt, skin, skin2, 14)
+    // Cheek
+    glow(mut stage, k.at(0.44, -0.34), b.r(0.052), b.r(0.042), rgb(238u8, 98u8, 84u8), 0.55)
+    let wide = 1.0 + 0.24 * f.look
+    let open = if f.open < 0.08 { 0.08f32 } else { f.open }
+    let look = 0.05 * f.look
+    let ink = rgb(44u8, 28u8, 44u8)
+    oval(mut stage, k.at(0.56 + look * 0.4, 0.06 + look), b.r(0.0165), b.r(0.029) * open * wide, -tilt, ink, ink, 16)
+    if open > 0.5 { oval(mut stage, k.at(0.60 + look * 0.4, 0.14 + look), b.r(0.0062), b.r(0.0070), 0.0, rgb(255u8, 255u8, 255u8), rgb(255u8, 255u8, 255u8), 9) }
+    let brow = 0.36 + 0.10 * f.look
+    limb(mut stage, k.at(0.40, brow), k.at(0.70, brow + 0.02), b.r(0.0070), b.r(0.0050), hair2, hair2)
+    // Mouth: a small smile that opens into a laugh.
+    let joy = f.joy
+    let mouth: Vec<ui.canvas.Pt> = []
+    for i in 0..9 {
+        let u = i.to_f32() / 8.0
+        mouth.push(k.at(mixf(0.40, 0.84, u), -0.42 - 0.10 * sin(PI * u) - 0.02 * u))
+    }
+    for i in 0..7 {
+        let u = 1.0 - (i + 1).to_f32() / 8.0
+        mouth.push(k.at(mixf(0.40, 0.84, u), -0.45 - (0.12 + 0.20 * joy) * sin(PI * u) - 0.02 * u))
+    }
+    blob(mut stage, mouth, rgb(150u8, 40u8, 52u8), rgb(214u8, 92u8, 88u8))
+
+    if f.helmet {
+        // Helmet
+        let ex: [f32; 9] = [0.86, 0.98, 0.78, 0.30, -0.36, -0.90, -1.10, -0.94, 0.0]
+        let ey: [f32; 9] = [0.36, 0.52, 0.92, 1.22, 1.24, 0.90, 0.36, 0.24, 0.44]
+        let shell: Vec<ui.canvas.Pt> = []
+        for i in 0..9 { shell.push(k.at(ex[i], ey[i])) }
+        blob(mut stage, smooth(shell, 4), rgb(255u8, 250u8, 236u8), rgb(226u8, 206u8, 182u8))
+        for i in 0..3 {
+            let x = 0.42 - i.to_f32() * 0.46
+            limb(mut stage, k.at(x, 1.00 - 0.05 * i.to_f32()), k.at(x - 0.24, 0.72), b.r(0.012), b.r(0.009), l.frame, l.frame2)
+        }
+        bar(mut stage, k.at(-0.08, 0.40), k.at(0.16, -0.86), b.r(0.010), rgb(60u8, 58u8, 78u8))
+    } else {
+        // Bare head: a swept cap of hair.
+        let ax: [f32; 8] = [0.78, 0.70, 0.30, -0.36, -0.92, -1.06, -0.60, 0.20]
+        let ay: [f32; 8] = [0.46, 0.84, 1.12, 1.10, 0.74, 0.16, 0.30, 0.58]
+        let cap: Vec<ui.canvas.Pt> = []
+        for i in 0..8 { cap.push(k.at(ax[i], ay[i])) }
+        blob(mut stage, smooth(cap, 4), l.hair, l.hair2)
+    }
+}
+
+/// Arm from shoulder to hand in metres. `open` 0..1 spreads the fingers toward angle `turn`.
+priv fn gc_arm(mut stage: bloodshot.Stage, b: GcSpace, l: GcLook, shoulder: ui.canvas.Pt, hand: ui.canvas.Pt, turn: f32, near: bool, open: f32) {
+    let c = if near { l.coat } else { gc_shade(l.coat) }
+    let c2 = if near { l.coat2 } else { gc_shade(l.coat2) }
+    let skin = if near { l.skin } else { gc_shade(l.skin) }
+    let elbow = joint(shoulder, hand, 0.325, 0.315, -1.0)
+    let wrist = mixp(elbow, hand, 0.84)
+    limb(mut stage, b.pt(wrist), b.pt(hand), b.r(0.026), b.r(0.032), skin, skin)
+    if open > 0.3 {
+        for i in 0..4 {
+            let q = turn + (i.to_f32() - 1.5) * 0.30
+            limb(mut stage, b.pt(hand), b.at(hand.x + cos(q) * 0.080 * open, hand.y + sin(q) * 0.080 * open), b.r(0.014), b.r(0.011), skin, skin)
+        }
+    }
+    limb(mut stage, b.pt(elbow), b.pt(wrist), b.r(0.052), b.r(0.041), c, c2)
+    limb(mut stage, b.pt(shoulder), b.pt(elbow), b.r(0.070), b.r(0.053), c, c2)
+}
+
+/// Leg from hip to ankle (metres), shoe tipped by `tilt`. Thigh 0.435, shin 0.415; the ankle stands 0.08 above the ground.
+priv fn gc_leg(mut stage: bloodshot.Stage, b: GcSpace, l: GcLook, hip: ui.canvas.Pt, ankle: ui.canvas.Pt, tilt: f32, near: bool) {
+    let cloth = if near { l.jeans } else { gc_shade(l.jeans) }
+    let cloth2 = if near { l.jeans2 } else { gc_shade(l.jeans2) }
+    let sock = if near { rgb(250u8, 240u8, 222u8) } else { rgb(196u8, 186u8, 180u8) }
+    let shoe = if near { l.shoe } else { gc_shade(l.shoe) }
+    let knee = joint(hip, ankle, 0.435, 0.415, 1.0)
+    limb(mut stage, b.pt(mixp(knee, ankle, 0.72)), b.pt(ankle), b.r(0.036), b.r(0.034), sock, sock)
+    // Shoe, with a pale sole on the pedal.
+    let ux = cos(tilt)
+    let uy = sin(tilt)
+    let sx: [f32; 7] = [-0.045, 0.02, 0.085, 0.165, 0.185, 0.07, -0.05]
+    let sy: [f32; 7] = [0.035, 0.040, 0.008, -0.028, -0.070, -0.078, -0.078]
+    let out: Vec<ui.canvas.Pt> = []
+    for i in 0..7 { out.push(b.at(ankle.x + sx[i] * ux - sy[i] * uy, ankle.y + sx[i] * uy + sy[i] * ux)) }
+    blob(mut stage, smooth(out, 3), shoe, bloodshot.mix_color(shoe, rgb(60u8, 20u8, 40u8), 0.25))
+    let s0 = b.at(ankle.x - 0.05 * ux + 0.080 * uy, ankle.y - 0.05 * uy - 0.080 * ux)
+    let s1 = b.at(ankle.x + 0.178 * ux + 0.080 * uy, ankle.y + 0.178 * uy - 0.080 * ux)
+    bar(mut stage, s0, s1, b.r(0.018), if near { rgb(255u8, 248u8, 234u8) } else { rgb(190u8, 180u8, 178u8) })
+    limb(mut stage, b.pt(knee), b.pt(mixp(knee, ankle, 0.80)), b.r(0.064), b.r(0.050), cloth, cloth2)
+    limb(mut stage, b.pt(hip), b.pt(knee), b.r(0.096), b.r(0.066), cloth, cloth2)
+}
+
+/// Jacket from shoulder to hip. Neck, head and scarf go on top.
+priv fn gc_torso(mut stage: bloodshot.Stage, b: GcSpace, l: GcLook, shoulder: ui.canvas.Pt, hip: ui.canvas.Pt, t: f32) {
+    let puff = 0.012 * sin(t * 13.0) + 0.010
+    let jac: [ui.canvas.Pt; 9] = [
+        b.at(shoulder.x + 0.070, shoulder.y + 0.050),
+        b.at(shoulder.x + 0.120, shoulder.y - 0.070),
+        b.at(mixf(shoulder.x, hip.x, 0.55) + 0.150, mixf(shoulder.y, hip.y, 0.55)),
+        b.at(hip.x + 0.150, hip.y + 0.010),
+        b.at(hip.x + 0.020, hip.y - 0.060),
+        b.at(hip.x - 0.130 - puff, hip.y - 0.010),
+        b.at(hip.x - 0.120 - puff * 1.6, hip.y + 0.150),
+        b.at(mixf(shoulder.x, hip.x, 0.40) - 0.135 - puff * 1.2, mixf(shoulder.y, hip.y, 0.40)),
+        b.at(shoulder.x - 0.075, shoulder.y + 0.045),
+    ]
+    blob(mut stage, smooth(jac, 4), l.coat, l.coat2)
+    limb(mut stage, b.at(hip.x - 0.120, hip.y + 0.012), b.at(hip.x + 0.130, hip.y - 0.002), b.r(0.020), b.r(0.020), l.coat2, gc_shade(l.coat2))
+}
+
+/// Everything above the hips, back to front, apart from the arms. Far arm first, then this, then the near arm.
+priv fn gc_upper(mut stage: bloodshot.Stage, b: GcSpace, l: GcLook, shoulder: ui.canvas.Pt, hip: ui.canvas.Pt, headc: ui.canvas.Pt, f: GcFace, t: f32) {
+    let neck = pt(shoulder.x + 0.018, shoulder.y + 0.105)
+    gc_streamer(mut stage, b, pt(neck.x - 0.05, neck.y - 0.01), t, 0.50, 0.040, 0.034, 0.12, 2.0, l.scarf2, bloodshot.mix_color(l.scarf2, rgb(120u8, 60u8, 20u8), 0.25))
+    gc_torso(mut stage, b, l, shoulder, hip, t)
+    limb(mut stage, b.pt(shoulder), b.at(headc.x - 0.02, headc.y - 0.09), b.r(0.050), b.r(0.046), l.skin2, l.skin2)
+    gc_head(mut stage, b, headc, f, l, t)
+    gc_streamer(mut stage, b, pt(neck.x - 0.03, neck.y), t, 0.40, 0.044, 0.036, 0.02, 0.0, l.scarf, l.scarf2)
+    limb(mut stage, b.at(neck.x - 0.055, neck.y + 0.004), b.at(neck.x + 0.072, neck.y - 0.012), b.r(0.047), b.r(0.044), l.scarf, l.scarf2)
+}
+
+// ---------------------------------------------------------------- bicycle
+
+priv fn gc_wheel(mut stage: bloodshot.Stage, b: GcSpace, x: f32, dist: f32) {
+    let c = b.at(x, GC_WHEEL)
+    let spin = dist / (GC_WHEEL * b.s)
+    for i in 0..12 {
+        let a = spin + PI * i.to_f32() / 12.0
+        let r = b.r(GC_WHEEL - 0.022)
+        bar(mut stage, pt(c.x - cos(a) * r, c.y - sin(a) * r), pt(c.x + cos(a) * r, c.y + sin(a) * r), 1.0, bloodshot.with_alpha(rgb(228u8, 230u8, 236u8), 0.62))
+    }
+    ring(mut stage, c, b.r(GC_WHEEL - 0.044), b.r(GC_WHEEL - 0.024), 0.0, TAU, 38, rgb(214u8, 216u8, 224u8))
+    ring(mut stage, c, b.r(GC_WHEEL - 0.027), b.r(GC_WHEEL), 0.0, TAU, 38, rgb(40u8, 40u8, 54u8))
+    // One bright reflector shows the wheel really turning.
+    let q = spin + 0.6
+    oval(mut stage, pt(c.x + cos(q) * b.r(0.20), c.y + sin(q) * b.r(0.20)), b.r(0.028), b.r(0.012), q + PI * 0.5, rgb(255u8, 186u8, 72u8), rgb(255u8, 160u8, 52u8), 10)
+    oval(mut stage, c, b.r(0.026), b.r(0.026), 0.0, rgb(190u8, 194u8, 206u8), rgb(110u8, 112u8, 130u8), 14)
+}
+
+/// Frame, mudguards, saddle, chain, handlebar and flower basket.
+priv fn gc_bike(mut stage: bloodshot.Stage, b: GcSpace, l: GcLook, crank: f32, t: f32) {
+    let teal = l.frame
+    let dark = l.frame2
+    let steel = rgb(200u8, 204u8, 214u8)
+    let hub = b.at(-0.50, GC_WHEEL)
+    let bb = b.at(-0.06, 0.30)
+    let seat = b.at(-0.20, 0.79)
+    let head = b.at(0.335, 0.86)
+    let crown = b.at(0.375, 0.72)
+    let front = b.at(0.52, GC_WHEEL)
+    let w = b.r(0.030)
+    bar(mut stage, hub, bb, w * 0.72, dark)
+    bar(mut stage, hub, b.at(-0.19, 0.755), w * 0.66, dark)
+    limb(mut stage, crown, front, w * 0.55, w * 0.36, teal, dark)
+    limb(mut stage, bb, crown, w * 0.62, w * 0.62, teal, dark)
+    limb(mut stage, b.at(-0.185, 0.735), b.at(0.345, 0.825), w * 0.5, w * 0.5, teal, dark)
+    limb(mut stage, bb, seat, w * 0.52, w * 0.52, teal, dark)
+    limb(mut stage, head, crown, w * 0.62, w * 0.62, teal, dark)
+    // Mudguards hug the tyres.
+    ring(mut stage, hub, b.r(0.352), b.r(0.372), PI * 0.92, PI * 1.78, 22, rgb(250u8, 240u8, 218u8))
+    ring(mut stage, front, b.r(0.352), b.r(0.372), PI * 1.02, PI * 1.72, 20, rgb(250u8, 240u8, 218u8))
+    // Saddle and post
+    bar(mut stage, seat, b.at(-0.235, 0.90), b.r(0.022), steel)
+    let sad: [ui.canvas.Pt; 6] = [b.at(-0.37, 0.945), b.at(-0.24, 0.930), b.at(-0.08, 0.925), b.at(-0.09, 0.900), b.at(-0.22, 0.885), b.at(-0.36, 0.890)]
+    blob(mut stage, smooth(sad, 3), rgb(140u8, 84u8, 54u8), rgb(88u8, 50u8, 38u8))
+    // Drivetrain
+    let c0 = b.at(-0.06, 0.30)
+    ring(mut stage, c0, b.r(0.068), b.r(0.088), 0.0, TAU, 26, steel)
+    let a = crank
+    for i in 0..5 {
+        let q = a + TAU * i.to_f32() / 5.0
+        bar(mut stage, c0, pt(c0.x + cos(q) * b.r(0.072), c0.y + sin(q) * b.r(0.072)), b.r(0.014), steel)
+    }
+    let chain = rgb(70u8, 72u8, 88u8)
+    bar(mut stage, b.at(-0.06, 0.388), b.at(-0.50, 0.378), b.r(0.010), chain)
+    bar(mut stage, b.at(-0.06, 0.212), b.at(-0.50, 0.302), b.r(0.010), chain)
+    oval(mut stage, hub, b.r(0.040), b.r(0.040), 0.0, chain, chain, 12)
+    // Stem and swept handlebar
+    limb(mut stage, head, b.at(0.300, 1.030), b.r(0.014), b.r(0.013), steel, steel)
+    limb(mut stage, b.at(0.355, 1.040), b.at(0.205, 1.045), b.r(0.012), b.r(0.012), steel, steel)
+    // Basket with flowers and bread
+    limb(mut stage, b.at(0.322, 0.915), b.at(0.47, 0.915), b.r(0.010), b.r(0.010), steel, steel)
+    limb(mut stage, b.at(0.350, 0.810), b.at(0.47, 0.885), b.r(0.009), b.r(0.009), steel, steel)
+    let bob = 0.004 * sin(t * 23.0)
+    limb(mut stage, b.at(0.47, 1.00 + bob), b.at(0.63, 1.25 + bob), b.r(0.030), b.r(0.024), rgb(232u8, 172u8, 98u8), rgb(196u8, 126u8, 62u8))
+    let fx: [f32; 5] = [0.455, 0.525, 0.60, 0.66, 0.565]
+    let fy: [f32; 5] = [1.115, 1.165, 1.12, 1.085, 1.085]
+    for i in 0..5 {
+        let nod = 0.007 * sin(t * 9.0 + i.to_f32() * 1.4)
+        let c = b.at(fx[i] + nod, fy[i] + bob)
+        bar(mut stage, b.at(0.55, 0.98), c, 2.4, rgb(86u8, 146u8, 78u8))
+        let ink = if i % 2 == 0 { rgb(255u8, 250u8, 238u8) } else { rgb(248u8, 132u8, 124u8) }
+        for j in 0..5 {
+            let q = TAU * j.to_f32() / 5.0 + i.to_f32()
+            oval(mut stage, pt(c.x + cos(q) * b.r(0.018), c.y + sin(q) * b.r(0.018)), b.r(0.015), b.r(0.015), 0.0, ink, ink, 6)
+        }
+        oval(mut stage, c, b.r(0.012), b.r(0.012), 0.0, rgb(255u8, 196u8, 74u8), rgb(255u8, 196u8, 74u8), 8)
+    }
+    let wick = rgb(214u8, 162u8, 102u8)
+    stage.fill_quad_gradient([b.at(0.415, 1.035 + bob), b.at(0.695, 1.035 + bob), b.at(0.655, 0.855 + bob), b.at(0.445, 0.855 + bob)], [wick, wick, rgb(166u8, 112u8, 66u8), rgb(166u8, 112u8, 66u8)])
+    for i in 0..3 {
+        let y = 0.995 - i.to_f32() * 0.045 + bob
+        bar(mut stage, b.at(0.425 + i.to_f32() * 0.007, y), b.at(0.685 - i.to_f32() * 0.009, y), 1.7, rgb(142u8, 92u8, 54u8))
+    }
+    limb(mut stage, b.at(0.415, 1.035 + bob), b.at(0.695, 1.035 + bob), b.r(0.013), b.r(0.013), rgb(236u8, 190u8, 130u8), wick)
+}
+
+/// Handlebar bell; `q` is seconds since it was struck (negative before).
+priv fn gc_bell(mut stage: bloodshot.Stage, b: GcSpace, q: f32) {
+    let shake = if q > 0.0 { 0.35 * std.f32.exp(-q * 7.0) * sin(q * 70.0) } else { 0.0f32 }
+    let c = b.at(0.300, 1.078)
+    oval(mut stage, c, b.r(0.034), b.r(0.027), shake, rgb(255u8, 240u8, 190u8), rgb(220u8, 160u8, 60u8), 16)
+    // Two little rings of sound leave the bell when it is struck.
+    for i in 0..2 {
+        let u = (q - i.to_f32() * 0.14) / 0.42
+        if u > 0.0 && u < 1.0 {
+            let r = b.r(0.06 + 0.17 * (1.0 - (1.0 - u) * (1.0 - u)))
+            let ink = bloodshot.with_alpha(rgb(255u8, 252u8, 236u8), (1.0 - u) * 0.95)
+            ring(mut stage, c, r, r + 3.2 * (1.0 - u) + 0.6, -PI * 0.86, -PI * 0.14, 14, ink)
+        }
+    }
+}
+
+priv fn gc_pedal_leg(mut stage: bloodshot.Stage, b: GcSpace, l: GcLook, hip: ui.canvas.Pt, ang: f32, near: bool) {
+    let pedal = pt(-0.06 + cos(ang) * 0.17, 0.30 - sin(ang) * 0.17)
+    // Heel drops on the push and lifts on the way back up.
+    let tilt = -0.16 + 0.30 * sin(ang + 2.5)
+    let ankle = pt(pedal.x - 0.105 * cos(tilt) - 0.085 * sin(tilt) * 0.6, pedal.y + 0.088 * cos(tilt) - 0.105 * sin(tilt))
+    bar(mut stage, b.at(-0.06, 0.30), b.pt(pedal), b.r(0.024), rgb(188u8, 192u8, 204u8))
+    gc_leg(mut stage, b, l, hip, ankle, tilt, near)
+    bar(mut stage, b.at(pedal.x - 0.05, pedal.y - 0.008), b.at(pedal.x + 0.05, pedal.y - 0.008), b.r(0.020), rgb(52u8, 52u8, 66u8))
+}
+
+/// The rider's pose. All 0..1 unless noted.
+@derive(Copy)
+pub struct GcPose {
+    /// Crank angle in radians. 0 is the near foot forward and level; film pedalled at 5.5 a second.
+    pub crank: f32 = 0.0
+    /// 1 while pedalling: body bobs and sways.
+    pub work: f32 = 1.0
+    /// 1 sits up and back, for coasting.
+    pub coast: f32 = 0.0
+    /// Near hand squeezing the bell.
+    pub press: f32 = 0.0
+    /// Seconds since the bell was struck.
+    pub rung: f32 = -1.0
+    /// Near arm raised; `hail` -1..1 swings the wave.
+    pub wave: f32 = 0.0
+    pub hail: f32 = 0.0
+    pub face: GcFace
+}
+
+/// The whole cyclist, bike and shadow. `b.x`,`b.y` is the ground under the middle of the bike.
+priv fn gc_cyclist(mut stage: bloodshot.Stage, b: GcSpace, l: GcLook, m: GcPose, dist: f32, t: f32) {
+    glow(mut stage, b.p.at(b.x - 6.0, b.y + 5.0), b.s * 0.955, b.s * 0.067, rgb(30u8, 28u8, 60u8), 0.62)
+    let a = m.crank
+    let hip = pt(-0.225, 0.985 + 0.007 * sin(a * 2.0) * m.work)
+    let shoulder = pt(-0.045 - 0.075 * m.coast + 0.012 * sin(a) * m.work, 1.485 + 0.012 * m.coast + 0.006 * sin(a * 2.0 + 0.6) * m.work)
+    let grip = pt(0.225, 1.060)
+    let headc = pt(shoulder.x + 0.070 - 0.035 * m.face.look, shoulder.y + 0.262)
+    let f = GcFace { tilt: m.face.tilt + 0.02 * sin(a * 2.0 + 1.4) * m.work, ..m.face }
+    gc_arm(mut stage, b, l, pt(shoulder.x + 0.03, shoulder.y - 0.02), pt(grip.x + 0.03, grip.y + 0.005), 0.0, false, 0.0)
+    gc_pedal_leg(mut stage, b, l, pt(hip.x + 0.02, hip.y), a + PI, false)
+    gc_wheel(mut stage, b, -0.50, dist)
+    gc_wheel(mut stage, b, 0.52, dist)
+    gc_bike(mut stage, b, l, a, t)
+    gc_bell(mut stage, b, m.rung)
+    gc_pedal_leg(mut stage, b, l, hip, a, true)
+    gc_upper(mut stage, b, l, shoulder, hip, headc, f, t)
+    let up = pt(shoulder.x + 0.440 + 0.050 * m.hail, shoulder.y + 0.335 - 0.020 * m.hail.abs())
+    let rest = pt(grip.x + 0.022 * m.press, grip.y + 0.012 * m.press)
+    let hand = pt(mixf(rest.x, up.x, m.wave) + sin(PI * m.wave) * 0.07, mixf(rest.y, up.y, m.wave))
+    gc_arm(mut stage, b, l, pt(shoulder.x + 0.005, shoulder.y - 0.015), hand, 1.35 - m.hail * 0.42, true, ui.clamp01(m.wave))
+}
+
+// ---------------------------------------------------------------- music
+
+/// Warm string tune, G major, 100 bpm, 3 bars (6 s with its tail). Mix at -13 dB. Extend by adding bars.
+priv fn gc_tune(secs: f64) -> audio.Buffer {
+    let score = audio.Score.new(audio.Groove.straight(100.0).with_humanize_ms(7.0), audio.Key.major(7u8), ns(secs))
+    score.string_plucks(1u32, 1u32, "1.5.3.5.1.5.3.6.", "8.5.6.5.7.5.6.6.", 4, 0.24, 0.24, 0.58)
+    score.string_plucks(1u32, 1u32, "1.......1.......", "7.......6.......", 3, 0.30, 0.34, 0.40)
+    score.string_plucks(2u32, 2u32, "4.6.5.3.........", "7.6.7.6.........", 4, 0.22, 0.24, 0.62)
+    score.string_plucks(2u32, 2u32, "4.......5.......", "7.......7.......", 3, 0.30, 0.34, 0.40)
+    score.string_plucks(2u32, 2u32, "............3.5.", "............5.6.", 5, 0.20, 0.22, 0.66)
+    score.string_plucks(3u32, 3u32, "6..5....", "4..5....", 5, 0.18, 0.22, 0.66)
+    score.string_plucks(3u32, 3u32, "1..3....", "5..4....", 4, 0.16, 0.26, 0.56)
+    score.string_plucks(3u32, 3u32, "1.......", "5.......", 3, 0.20, 0.34, 0.42)
+    score.tail_fade(ns(secs - 0.45))
+    score.bounce_raw(audio.KitBank.empty())
+}
