@@ -1,6 +1,6 @@
-# Animate
+# Animate: turn a text prompt into an animated video
 
-Describe a scene, get a finished animated video with sound.
+A plugin for Claude Code and other AI coding agents. Describe a scene, and your agent draws it, animates it, adds sound and gives you an MP4.
 
 <img src="docs/country_ride.gif" width="240" alt="A cyclist rings a bell, birds take off from a fence, and the rider waves at them">
 
