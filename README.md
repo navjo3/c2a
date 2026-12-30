@@ -6,6 +6,12 @@ Describe a scene, get a finished animated video with sound.
 
 > "A person riding a bicycle down a plain road, 6 seconds"
 
+<img src="docs/misty_forest_frame.jpg" width="240" alt="Sunbeams spilling past a large tree trunk into a misty forest with ferns">
+
+> "make an animation where we are in a forest. It is a shot where we are very close to the woods. We are inside the woods. From the woods, we slowly move the camera from right to left, and you see the sun slowly spilling through the trees. That will be the shot. It is a very moody, natural looking aesthetic where the sunshine light should look like it is going through the mist, so you can see the light refraction happening, and it should be in a short format with a 6-second loop. It doesn't have to be a loop."
+
+![Six frames of the forest film: the sun comes out from behind a trunk, dims behind a thin tree, then opens up again](docs/misty_forest.jpg)
+
 Your AI coding agent writes the film as code: every shape, movement and sound. [Bloodshot](https://github.com/anomalyco/bloodshot) turns that code into an MP4. No video-generation service, stock footage or image files are involved, so every detail can be changed by asking.
 
 It works as a **Claude Code plugin** and as a standard **Agent Skill** for other agents, such as Codex, Cursor, GitHub Copilot and Gemini CLI.
